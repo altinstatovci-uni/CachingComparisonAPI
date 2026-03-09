@@ -1,0 +1,372 @@
+<?xml version="1.0"?>
+<doc>
+    <assembly>
+        <name>CachingComparisonAPI</name>
+    </assembly>
+    <members>
+        <member name="T:CachingComparisonAPI.Caching.ICacheService">
+             <summary>
+             Abstraction for distributed caching operations.
+            
+             Benefits of this interface:
+             1. Decouples business logic from Redis specifics — a future experiment
+                could swap in an in-memory or Memcached implementation with zero
+                changes to the service layer.
+             2. Makes unit testing trivial: services can be tested with a mock cache.
+             3. Encapsulates serialisation, TTL management, and prefix-based removal
+                behind a clean, type-safe API.
+             </summary>
+        </member>
+        <member name="M:CachingComparisonAPI.Caching.ICacheService.GetAsync``1(System.String)">
+            <summary>
+            Retrieves a strongly-typed value from the cache.
+            Returns the default value (null for reference types) on a cache miss.
+            </summary>
+        </member>
+        <member name="M:CachingComparisonAPI.Caching.ICacheService.SetAsync``1(System.String,``0,System.Nullable{System.TimeSpan})">
+            <summary>
+            Stores a value in the cache under the given key.
+            Uses <paramref name="expiration"/> if provided, otherwise falls back
+            to the service's configured default TTL.
+            </summary>
+        </member>
+        <member name="M:CachingComparisonAPI.Caching.ICacheService.RemoveAsync(System.String)">
+            <summary>Removes a single cache entry by its exact key.</summary>
+        </member>
+        <member name="M:CachingComparisonAPI.Caching.ICacheService.RemoveByPrefixAsync(System.String)">
+            <summary>
+            Removes all cache entries whose keys start with the given prefix.
+            Useful for invalidating a group of related entries (e.g. all per-page
+            variants of a paginated list) with a single call.
+            </summary>
+        </member>
+        <member name="T:CachingComparisonAPI.Caching.RedisCacheService">
+             <summary>
+             Redis-backed implementation of ICacheService, built on top of
+             ASP.NET Core's IDistributedCache abstraction with StackExchange.Redis
+             as the underlying provider.
+            
+             Serialisation strategy:
+             Objects are JSON-serialised (camelCase) before being stored as UTF-8
+             strings in Redis. This makes cache entries human-readable via redis-cli,
+             which is useful during benchmarking and debugging sessions.
+            
+             Research context — Server-side caching pattern:
+               Request → API Server → [Redis HIT? return] → [MISS → DB → cache → return]
+               The client is unaware of the cache; every request goes to the server.
+               Compare with client-side caching where the browser/client stores responses
+               and avoids round-trips entirely using HTTP Cache-Control / ETag headers.
+             </summary>
+        </member>
+        <member name="F:CachingComparisonAPI.Caching.RedisCacheService.DefaultExpiration">
+            <summary>
+            Default TTL applied when the caller does not specify an expiration.
+            5 minutes is a reasonable starting point; adjust during experiments
+            to observe how TTL length affects cache-hit ratio and data freshness.
+            </summary>
+        </member>
+        <member name="M:CachingComparisonAPI.Caching.RedisCacheService.GetAsync``1(System.String)">
+            <inheritdoc/>
+        </member>
+        <member name="M:CachingComparisonAPI.Caching.RedisCacheService.SetAsync``1(System.String,``0,System.Nullable{System.TimeSpan})">
+            <inheritdoc/>
+        </member>
+        <member name="M:CachingComparisonAPI.Caching.RedisCacheService.RemoveAsync(System.String)">
+            <inheritdoc/>
+        </member>
+        <member name="M:CachingComparisonAPI.Caching.RedisCacheService.RemoveByPrefixAsync(System.String)">
+            <inheritdoc/>
+        </member>
+        <member name="T:CachingComparisonAPI.Configurations.RedisConfiguration">
+            <summary>
+            Strongly-typed POCO bound to the "Redis" section of appsettings.json.
+            Injected via IOptions pattern to provide Redis connection details
+            throughout the application without magic strings.
+            </summary>
+        </member>
+        <member name="P:CachingComparisonAPI.Configurations.RedisConfiguration.ConnectionString">
+            <summary>
+            Redis connection string (e.g. "localhost:6379" or
+            "redis.example.com:6380,password=secret,ssl=True").
+            </summary>
+        </member>
+        <member name="T:CachingComparisonAPI.Controllers.ProductsController">
+             <summary>
+             REST controller exposing CRUD operations on Product resources.
+            
+             Endpoint summary:
+               GET    /api/products                      Returns all products (Redis cached).
+               GET    /api/products/{id}                 Returns one product by Id (Redis cached).
+               GET    /api/products/category/{category}  Returns products filtered by category.
+               POST   /api/products                      Creates a product; busts the list cache.
+               PUT    /api/products/{id}                 Updates a product; busts item + list cache.
+               DELETE /api/products/{id}                 Deletes a product; busts item + list cache.
+            
+             The controller itself is intentionally thin — all caching and business logic
+             lives in ProductService to keep concerns separated and the controller testable.
+             </summary>
+        </member>
+        <member name="M:CachingComparisonAPI.Controllers.ProductsController.GetAll">
+            <summary>
+            Returns all products.
+            Results are served from Redis on a cache hit (typically sub-millisecond)
+            or fetched from the database on a miss and then cached for 5 minutes.
+            </summary>
+            <returns>A list of all products.</returns>
+        </member>
+        <member name="M:CachingComparisonAPI.Controllers.ProductsController.GetById(System.Int32)">
+            <summary>
+            Returns a single product by its Id.
+            Cached individually under the key "product_{id}" for 5 minutes.
+            </summary>
+            <param name="id">The product's primary key.</param>
+        </member>
+        <member name="M:CachingComparisonAPI.Controllers.ProductsController.GetByCategory(System.String)">
+            <summary>
+            Returns all products in a given category.
+            Not cached — useful as a control group in benchmarking experiments.
+            </summary>
+            <param name="category">
+            Category name (e.g. "Electronics", "Clothing").
+            URL-encode spaces: "Home%20%26%20Garden".
+            </param>
+        </member>
+        <member name="M:CachingComparisonAPI.Controllers.ProductsController.Create(CachingComparisonAPI.DTOs.CreateProductDto)">
+            <summary>Creates a new product and returns it with its generated Id.</summary>
+            <param name="dto">Product creation payload.</param>
+        </member>
+        <member name="M:CachingComparisonAPI.Controllers.ProductsController.Update(System.Int32,CachingComparisonAPI.DTOs.UpdateProductDto)">
+            <summary>
+            Fully replaces an existing product's fields.
+            Invalidates the individual product cache and the full list cache.
+            </summary>
+            <param name="id">Id of the product to update.</param>
+            <param name="dto">Updated product payload.</param>
+        </member>
+        <member name="M:CachingComparisonAPI.Controllers.ProductsController.Delete(System.Int32)">
+            <summary>
+            Deletes a product by Id.
+            Invalidates the individual product cache and the full list cache.
+            </summary>
+            <param name="id">Id of the product to delete.</param>
+        </member>
+        <member name="T:CachingComparisonAPI.Data.AppDbContext">
+             <summary>
+             Entity Framework Core DbContext for the CachingComparisonAPI.
+            
+             Manages the database connection lifetime and entity configuration.
+             Uses Fluent API in OnModelCreating to keep the Product model free
+             of EF-specific data annotations (clean domain model principle).
+             </summary>
+        </member>
+        <member name="T:CachingComparisonAPI.Data.ProductSeeder">
+             <summary>
+             Idempotent database seeder that populates the Products table with realistic
+             fake data using the Bogus library.
+            
+             Research rationale:
+             10,000 records create a meaningful dataset large enough to produce measurable
+             latency differences between a cached response (sub-millisecond Redis retrieval)
+             and an uncached response (full table scan + serialization), making benchmarking
+             results statistically significant.
+             </summary>
+        </member>
+        <member name="F:CachingComparisonAPI.Data.ProductSeeder.SeedCount">
+            <summary>
+            Total number of fake products to seed.
+            Increase this value to stress-test cache memory limits.
+            </summary>
+        </member>
+        <member name="F:CachingComparisonAPI.Data.ProductSeeder.BatchSize">
+            <summary>
+            How many records to insert per SaveChanges call.
+            Balances memory usage against database round-trip overhead.
+            </summary>
+        </member>
+        <member name="M:CachingComparisonAPI.Data.ProductSeeder.SeedAsync(CachingComparisonAPI.Data.AppDbContext,Microsoft.Extensions.Logging.ILogger)">
+            <summary>
+            Ensures the database is created and seeds it if no products exist.
+            Safe to call on every startup — skips seeding when data already present.
+            </summary>
+        </member>
+        <member name="T:CachingComparisonAPI.DTOs.CreateProductDto">
+            <summary>
+            DTO for the POST /api/products endpoint.
+            Data annotations enforce API-boundary validation before any
+            database or cache interaction occurs.
+            </summary>
+        </member>
+        <member name="T:CachingComparisonAPI.DTOs.ProductDto">
+            <summary>
+            Data Transfer Object returned to API consumers for product resources.
+            Decouples the HTTP response shape from the internal EF Core entity,
+            allowing the internal model to evolve independently of the public contract.
+            </summary>
+        </member>
+        <member name="T:CachingComparisonAPI.DTOs.UpdateProductDto">
+            <summary>
+            DTO for the PUT /api/products/{id} endpoint.
+            All fields are required — this is a full-replacement (not PATCH) update.
+            </summary>
+        </member>
+        <member name="T:CachingComparisonAPI.Models.Product">
+            <summary>
+            Core entity representing a product in the system.
+            This model is persisted via Entity Framework Core and serves as the
+            primary data unit for all caching benchmarks in this research project.
+            </summary>
+        </member>
+        <member name="P:CachingComparisonAPI.Models.Product.Name">
+            <summary>Product display name (e.g. "Ergonomic Steel Chair").</summary>
+        </member>
+        <member name="P:CachingComparisonAPI.Models.Product.Category">
+            <summary>Product category used for filtered queries (e.g. "Electronics").</summary>
+        </member>
+        <member name="P:CachingComparisonAPI.Models.Product.Price">
+            <summary>Unit price in USD.</summary>
+        </member>
+        <member name="P:CachingComparisonAPI.Models.Product.Description">
+            <summary>Long-form marketing description of the product.</summary>
+        </member>
+        <member name="P:CachingComparisonAPI.Models.Product.CreatedAt">
+            <summary>UTC timestamp when the record was created.</summary>
+        </member>
+        <member name="T:CachingComparisonAPI.Repositories.IProductRepository">
+            <summary>
+            Defines data-access operations for the Product entity.
+            The repository pattern isolates EF Core from the service layer,
+            making it straightforward to mock database calls in unit tests
+            and swap the underlying storage technology if needed.
+            </summary>
+        </member>
+        <member name="M:CachingComparisonAPI.Repositories.IProductRepository.GetAllAsync">
+            <summary>Fetches all products from the database.</summary>
+        </member>
+        <member name="M:CachingComparisonAPI.Repositories.IProductRepository.GetByIdAsync(System.Int32)">
+            <summary>Fetches a single product by primary key; returns null if not found.</summary>
+        </member>
+        <member name="M:CachingComparisonAPI.Repositories.IProductRepository.GetByCategoryAsync(System.String)">
+            <summary>Fetches all products that belong to a given category.</summary>
+        </member>
+        <member name="M:CachingComparisonAPI.Repositories.IProductRepository.CreateAsync(CachingComparisonAPI.Models.Product)">
+            <summary>Persists a new product and returns the saved entity (with generated Id).</summary>
+        </member>
+        <member name="M:CachingComparisonAPI.Repositories.IProductRepository.UpdateAsync(System.Int32,CachingComparisonAPI.Models.Product)">
+            <summary>Updates an existing product; returns the updated entity, or null if not found.</summary>
+        </member>
+        <member name="M:CachingComparisonAPI.Repositories.IProductRepository.DeleteAsync(System.Int32)">
+            <summary>Deletes a product by Id; returns true if deleted, false if not found.</summary>
+        </member>
+        <member name="T:CachingComparisonAPI.Repositories.ProductRepository">
+             <summary>
+             Entity Framework Core implementation of IProductRepository.
+            
+             Performance instrumentation:
+             Each read operation is wrapped with a Stopwatch and its elapsed time is
+             logged. When analysing benchmark data, these log lines reveal the
+             "cold" (cache-miss) database cost vs. the "hot" (cache-hit) Redis cost,
+             which is the central comparison of this research project.
+             </summary>
+        </member>
+        <member name="M:CachingComparisonAPI.Repositories.ProductRepository.GetAllAsync">
+            <inheritdoc/>
+        </member>
+        <member name="M:CachingComparisonAPI.Repositories.ProductRepository.GetByIdAsync(System.Int32)">
+            <inheritdoc/>
+        </member>
+        <member name="M:CachingComparisonAPI.Repositories.ProductRepository.GetByCategoryAsync(System.String)">
+            <inheritdoc/>
+        </member>
+        <member name="M:CachingComparisonAPI.Repositories.ProductRepository.CreateAsync(CachingComparisonAPI.Models.Product)">
+            <inheritdoc/>
+        </member>
+        <member name="M:CachingComparisonAPI.Repositories.ProductRepository.UpdateAsync(System.Int32,CachingComparisonAPI.Models.Product)">
+            <inheritdoc/>
+        </member>
+        <member name="M:CachingComparisonAPI.Repositories.ProductRepository.DeleteAsync(System.Int32)">
+            <inheritdoc/>
+        </member>
+        <member name="T:CachingComparisonAPI.Services.IProductService">
+            <summary>
+            Defines the business-logic contract for product operations.
+            Working through this interface rather than the concrete class
+            keeps controllers slim and enables straightforward mocking in tests.
+            </summary>
+        </member>
+        <member name="M:CachingComparisonAPI.Services.IProductService.GetAllProductsAsync">
+            <summary>Returns all products (served from Redis cache when available).</summary>
+        </member>
+        <member name="M:CachingComparisonAPI.Services.IProductService.GetProductByIdAsync(System.Int32)">
+            <summary>Returns a single product by Id (served from Redis cache when available).</summary>
+        </member>
+        <member name="M:CachingComparisonAPI.Services.IProductService.GetProductsByCategoryAsync(System.String)">
+            <summary>Returns all products in the specified category.</summary>
+        </member>
+        <member name="M:CachingComparisonAPI.Services.IProductService.CreateProductAsync(CachingComparisonAPI.DTOs.CreateProductDto)">
+            <summary>Creates a product and invalidates the stale "all products" cache entry.</summary>
+        </member>
+        <member name="M:CachingComparisonAPI.Services.IProductService.UpdateProductAsync(System.Int32,CachingComparisonAPI.DTOs.UpdateProductDto)">
+            <summary>Updates a product and invalidates its individual and list cache entries.</summary>
+        </member>
+        <member name="M:CachingComparisonAPI.Services.IProductService.DeleteProductAsync(System.Int32)">
+            <summary>Deletes a product and invalidates its individual and list cache entries.</summary>
+        </member>
+        <member name="T:CachingComparisonAPI.Services.ProductService">
+             <summary>
+             Orchestrates product operations, implementing the server-side caching strategy.
+            
+             ┌─────────────────────────────────────────────────────────────┐
+             │               Server-side Caching Flow (GET)                │
+             │                                                             │
+             │  Client → API → Check Redis ──HIT──→ Return cached JSON    │
+             │                      │                                      │
+             │                     MISS                                    │
+             │                      ↓                                      │
+             │               Query Database                                │
+             │                      ↓                                      │
+             │               Store in Redis (TTL: 5 min)                   │
+             │                      ↓                                      │
+             │                  Return data                                │
+             └─────────────────────────────────────────────────────────────┘
+            
+             Cache invalidation (write operations):
+             Any mutation (create / update / delete) removes the affected cache
+             entries immediately so the next GET request fetches fresh data.
+            
+             Cache key schema:
+               "products_all"       — full product list
+               "product_{id}"       — single product by primary key
+             </summary>
+        </member>
+        <member name="F:CachingComparisonAPI.Services.ProductService.CacheExpiration">
+            <summary>
+            How long a cached entry remains valid.
+            Tuning this value is one of the key variables in the research experiment:
+            a shorter TTL trades freshness for a higher cache-miss rate.
+            </summary>
+        </member>
+        <member name="M:CachingComparisonAPI.Services.ProductService.GetAllProductsAsync">
+            <inheritdoc/>
+        </member>
+        <member name="M:CachingComparisonAPI.Services.ProductService.GetProductByIdAsync(System.Int32)">
+            <inheritdoc/>
+        </member>
+        <member name="M:CachingComparisonAPI.Services.ProductService.GetProductsByCategoryAsync(System.String)">
+            <inheritdoc/>
+            <remarks>
+            Category results are not cached in this implementation to keep the
+            example focused on the two main endpoints under study. Extending this
+            with "products_category_{category}" keys is straightforward.
+            </remarks>
+        </member>
+        <member name="M:CachingComparisonAPI.Services.ProductService.CreateProductAsync(CachingComparisonAPI.DTOs.CreateProductDto)">
+            <inheritdoc/>
+        </member>
+        <member name="M:CachingComparisonAPI.Services.ProductService.UpdateProductAsync(System.Int32,CachingComparisonAPI.DTOs.UpdateProductDto)">
+            <inheritdoc/>
+        </member>
+        <member name="M:CachingComparisonAPI.Services.ProductService.DeleteProductAsync(System.Int32)">
+            <inheritdoc/>
+        </member>
+    </members>
+</doc>

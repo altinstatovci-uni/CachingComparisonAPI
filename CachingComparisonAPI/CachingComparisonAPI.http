@@ -1,0 +1,6 @@
+@CachingComparisonAPI_HostAddress = http://localhost:5193
+
+GET {{CachingComparisonAPI_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###
